@@ -1,0 +1,136 @@
+name: Build postmarketOS J7 XFCE
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Modelo del Galaxy J7"
+        required: true
+        type: choice
+        options:
+          - samsung-j7elte
+          - samsung-j7xelte
+          - samsung-j7y17lte
+      recovery_zip:
+        description: "Generar ZIP para TWRP"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            git python3 python3-pip \
+            python3-venv build-essential \
+            curl wget tar xz-utils \
+            kpartx e2fsprogs \
+            qemu-user-static \
+            expect
+
+      - name: Descargar pmbootstrap
+        run: |
+          git clone \
+            https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git \
+            pmbootstrap
+
+          cd pmbootstrap
+
+          python3 -m venv .venv
+          . .venv/bin/activate
+
+          pip install .
+
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Descargar pmaports Edge
+        run: |
+          git clone \
+            https://gitlab.postmarketos.org/postmarketOS/pmaports.git \
+            pmaports
+
+          cd pmaports
+          git checkout master
+          git pull --ff-only
+
+      - name: Incorporar port personalizado
+        run: |
+          DEVICE="${{ inputs.device }}"
+
+          mkdir -p "pmaports/device/testing/device-${DEVICE}"
+
+          if [ ! -f "device/samsung/j7elte/APKBUILD" ]; then
+            echo "Falta APKBUILD del dispositivo"
+            exit 1
+          fi
+
+          if [ ! -f "device/samsung/j7elte/deviceinfo" ]; then
+            echo "Falta deviceinfo"
+            exit 1
+          fi
+
+          cp device/samsung/j7elte/* \
+            "pmaports/device/testing/device-${DEVICE}/"
+
+      - name: Actualizar pmbootstrap
+        run: |
+          pmbootstrap --aports="$GITHUB_WORKSPACE/pmaports" pull
+
+      - name: Verificar port
+        run: |
+          pmbootstrap --aports="$GITHUB_WORKSPACE/pmaports" \
+            deviceinfo_parse "${{ inputs.device }}"
+
+      - name: Preparar compilación
+        run: |
+          echo "Dispositivo: ${{ inputs.device }}"
+          echo "Canal: edge"
+          echo "Arquitectura: aarch64"
+          echo "Interfaz: XFCE"
+
+          pmbootstrap --aports="$GITHUB_WORKSPACE/pmaports" \
+            --details-to-stdout status
+
+      - name: Compilar port
+        run: |
+          pmbootstrap --aports="$GITHUB_WORKSPACE/pmaports" \
+            build "device-${{ inputs.device }}"
+
+      - name: Instalar sistema XFCE
+        if: ${{ inputs.recovery_zip }}
+        run: |
+          pmbootstrap --aports="$GITHUB_WORKSPACE/pmaports" \
+            install --android-recovery-zip
+
+      - name: Exportar archivos
+        if: always()
+        run: |
+          mkdir -p output
+
+          pmbootstrap --aports="$GITHUB_WORKSPACE/pmaports" \
+            export || true
+
+          find ~/.local/var/pmbootstrap \
+            -type f \( -name "*.zip" -o -name "*.img" \) \
+            -exec cp -n {} output/ \; 2>/dev/null || true
+
+      - name: Publicar compilación
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postmarketOS-J7-XFCE
+          path: output/
+          if-no-files-found: warn
+          retention-days: 14
